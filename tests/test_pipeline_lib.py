@@ -5,7 +5,15 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
-from pipeline_lib import GitLabStore, extract_json_object, free_model, jaccard, slugify
+from pipeline_lib import (
+    GitLabStore,
+    extract_json_object,
+    free_model,
+    gitlab_api_base,
+    gitlab_project_id,
+    jaccard,
+    slugify,
+)
 
 
 class PipelineLibTest(unittest.TestCase):
@@ -36,6 +44,23 @@ class PipelineLibTest(unittest.TestCase):
         os.environ.pop("GITLAB_API_BASE", None)
         os.environ.pop("GITLAB_PROJECT", None)
         os.environ.pop("GITLAB_TOKEN", None)
+
+    def test_gitlab_web_url_is_not_used_as_api_base(self):
+        self.assertEqual(gitlab_api_base("https://gitlab.com"), "https://gitlab.com/api/v4")
+        self.assertEqual(
+            gitlab_api_base("https://gitlab.com/group/cftp-wrtedt"),
+            "https://gitlab.com/api/v4",
+        )
+        self.assertEqual(
+            gitlab_api_base("https://gitlab.com/api/v4/"),
+            "https://gitlab.com/api/v4",
+        )
+
+    def test_gitlab_project_accepts_full_url(self):
+        self.assertEqual(
+            gitlab_project_id("https://gitlab.com/group/cftp-wrtedt.git"),
+            "group/cftp-wrtedt",
+        )
 
 
 if __name__ == "__main__":

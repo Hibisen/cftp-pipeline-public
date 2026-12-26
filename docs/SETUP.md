@@ -6,9 +6,9 @@
 
 | 名前 | 用途 |
 |------|------|
-| `GITLAB_TOKEN` | GitLab Free の個人アクセストークン。`api` と `write_repository` |
-| `GITLAB_PROJECT` | 例: `名前空間/cftp-wrtedt` |
-| `GITLAB_API_BASE` | 省略、または空のときは `https://gitlab.com/api/v4` |
+| `GITLAB_TOKEN` | GitLab の個人アクセストークン。Fine-grained なら、対象を `cftp-wrtedt` にし、`Repository` の Read と `Commit` の Create を付ける。Legacy なら scope は `api` |
+| `GITLAB_PROJECT` | 例: `名前空間/cftp-wrtedt`。プロジェクトの URL でもよい |
+| `GITLAB_API_BASE` | 省略、または空のときは `https://gitlab.com/api/v4`。プロジェクト画面の URL は使わない |
 | `OPENROUTER_API_KEY` | OpenRouter。モデルは `:free` のみ |
 | `OPENROUTER_MODEL` | 省略時は `nvidia/nemotron-3-ultra-550b-a55b:free` |
 | `OPENROUTER_RANK_MODEL` | 省略時は執筆と同じ無料モデル |
@@ -21,5 +21,7 @@
 ## 動かないとき
 
 - Secrets が空なら、ジョブは変数名だけを出して止まる。
+- GitLab の読み取りが 403 なら、ログの `gitlab read failed` の後ろを見る。`response was HTML` なら `GITLAB_API_BASE` が API の住所ではない。JSON の権限メッセージなら、トークンの権限か対象プロジェクトが足りない。
+- リポジトリが空でも、権限があれば読み取りは 404 になり、ジョブは「参考資料なし」で止まる。
 - 参考資料の manifest が無いテーマは飛ばす。
 - サイトへの掲載はしない。
