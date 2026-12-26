@@ -13,6 +13,7 @@ from typing import Any
 
 FREE_SUFFIX = ":free"
 NOTION_VERSION = "2022-06-28"
+DEFAULT_GITLAB_API = "https://gitlab.com/api/v4"
 
 
 def env(name: str, default: str = "") -> str:
@@ -33,6 +34,50 @@ def free_model(name: str) -> str:
     return model
 
 
+def gitlab_api_base(raw: str) -> str:
+    value = (raw or "").strip() or DEFAULT_GITLAB_API
+    if "://" not in value:
+        value = "https://" + value.lstrip("/")
+    parsed = urllib.parse.urlsplit(value)
+    host = parsed.netloc.lower()
+    path = parsed.path.rstrip("/")
+    if host in {"gitlab.com", "www.gitlab.com"} and path != "/api/v4":
+        return DEFAULT_GITLAB_API
+    return urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, path, "", "")).rstrip("/")
+
+
+def gitlab_project_id(raw: str) -> str:
+    value = raw.strip()
+    if "://" in value:
+        value = urllib.parse.urlsplit(value).path
+    value = value.strip("/")
+    if value.endswith(".git"):
+        value = value[:-4]
+    if "/-/" in value:
+        value = value.split("/-/", 1)[0]
+    return value.strip("/")
+
+
+def response_detail(exc: urllib.error.HTTPError) -> str:
+    raw = exc.read().decode("utf-8", "replace")
+    content_type = (exc.headers.get("content-type") or "").lower()
+    if "json" in content_type:
+        try:
+            data = json.loads(raw)
+        except json.JSONDecodeError:
+            data = None
+        if isinstance(data, dict):
+            message = data.get("message") or data.get("error") or ""
+            if isinstance(message, dict):
+                message = json.dumps(message, ensure_ascii=False)
+            text = str(message).replace("\n", " ").strip()
+            if text:
+                return text[:180]
+    if "html" in content_type or raw.lstrip().startswith("<"):
+        return "response was HTML, not the GitLab API"
+    return raw.replace("\n", " ").strip()[:180]
+
+
 def http_json(
     url: str,
     *,
@@ -51,7 +96,9 @@ def http_json(
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             raw = resp.read().decode("utf-8")
     except urllib.error.HTTPError as exc:
-        raise RuntimeError(f"http {exc.code} for {method} {safe_url(url)}") from exc
+        detail = response_detail(exc)
+        suffix = f": {detail}" if detail else ""
+        raise RuntimeError(f"http {exc.code} for {method} {safe_url(url)}{suffix}") from exc
     if not raw:
         return None
     return json.loads(raw)
@@ -107,13 +154,17 @@ def jaccard(a: str, b: str) -> float:
 
 class GitLabStore:
     def __init__(self) -> None:
-        self.base = env("GITLAB_API_BASE", "https://gitlab.com/api/v4").rstrip("/")
-        self.project = urllib.parse.quote(require_env("GITLAB_PROJECT"), safe="")
+        self.base = gitlab_api_base(env("GITLAB_API_BASE"))
+        self.project = urllib.parse.quote(gitlab_project_id(require_env("GITLAB_PROJECT")), safe="")
         self.token = require_env("GITLAB_TOKEN")
-        self.branch = env("GITLAB_BRANCH", "main")
+        self.branch = env("GITLAB_BRANCH") or "main"
 
     def _headers(self) -> dict[str, str]:
         return {"PRIVATE-TOKEN": self.token}
+
+    def check_access(self) -> None:
+        # A missing file still proves the token can read the repository.
+        self.get_file("README.md")
 
     def get_file(self, path: str) -> str | None:
         encoded = urllib.parse.quote(path, safe="")
@@ -128,7 +179,9 @@ class GitLabStore:
         except urllib.error.HTTPError as exc:
             if exc.code == 404:
                 return None
-            raise RuntimeError(f"gitlab read failed: {exc.code}") from exc
+            detail = response_detail(exc)
+            suffix = f": {detail}" if detail else ""
+            raise RuntimeError(f"gitlab read failed: {exc.code}{suffix}") from exc
 
     def list_tree(self, path: str) -> list[dict[str, Any]]:
         query = urllib.parse.urlencode(

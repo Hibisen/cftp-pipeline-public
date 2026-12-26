@@ -130,6 +130,7 @@ def mark_keyword_done(notion: NotionClient, page_id: str) -> None:
 
 def main() -> int:
     store = GitLabStore()
+    store.check_access()
     notion = NotionClient()
     theme = pick_theme(notion, store)
     if theme is None:

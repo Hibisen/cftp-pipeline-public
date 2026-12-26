@@ -130,6 +130,7 @@ def main() -> int:
         print("missing ISSUE_SLUG")
         return 1
     store = GitLabStore()
+    store.check_access()
     material = store.get_file(f"issue-inbox/{slug}/material.md")
     meta_raw = store.get_file(f"issue-inbox/{slug}/meta.json") or "{}"
     if not material:
