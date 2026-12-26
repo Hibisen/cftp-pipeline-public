@@ -6,14 +6,17 @@ from __future__ import annotations
 import json
 import os
 import re
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any
+from typing import Any, Callable
 
 FREE_SUFFIX = ":free"
 NOTION_VERSION = "2022-06-28"
 DEFAULT_GITLAB_API = "https://gitlab.com/api/v4"
+RETRYABLE_HTTP = {429, 500, 502, 503, 504}
+RETRY_ATTEMPTS = 4
 
 
 def env(name: str, default: str = "") -> str:
@@ -58,6 +61,31 @@ def gitlab_project_id(raw: str) -> str:
     return value.strip("/")
 
 
+def request_with_retry(
+    build_request: Callable[[], urllib.request.Request],
+    timeout: int,
+    *,
+    attempts: int = RETRY_ATTEMPTS,
+):
+    last_error: Exception | None = None
+    for attempt in range(1, attempts + 1):
+        try:
+            return urllib.request.urlopen(build_request(), timeout=timeout)
+        except urllib.error.HTTPError as exc:
+            last_error = exc
+            if exc.code not in RETRYABLE_HTTP or attempt == attempts:
+                raise
+            exc.read()
+            print(f"transient http {exc.code}, retry {attempt}")
+        except urllib.error.URLError as exc:
+            last_error = exc
+            if attempt == attempts:
+                raise
+            print(f"transient network error, retry {attempt}")
+        time.sleep(2 ** (attempt - 1))
+    raise RuntimeError("request retries exhausted") from last_error
+
+
 def response_detail(exc: urllib.error.HTTPError) -> str:
     raw = exc.read().decode("utf-8", "replace")
     content_type = (exc.headers.get("content-type") or "").lower()
@@ -87,13 +115,21 @@ def http_json(
     timeout: int = 120,
 ) -> Any:
     data = None if payload is None else json.dumps(payload).encode("utf-8")
-    req = urllib.request.Request(url, data=data, method=method)
-    for key, value in (headers or {}).items():
-        req.add_header(key, value)
-    if payload is not None:
-        req.add_header("Content-Type", "application/json")
+
+    def build_request() -> urllib.request.Request:
+        req = urllib.request.Request(url, data=data, method=method)
+        for key, value in (headers or {}).items():
+            req.add_header(key, value)
+        if payload is not None:
+            req.add_header("Content-Type", "application/json")
+        return req
+
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        if method == "GET":
+            resp_cm = request_with_retry(build_request, timeout)
+        else:
+            resp_cm = urllib.request.urlopen(build_request(), timeout=timeout)
+        with resp_cm as resp:
             raw = resp.read().decode("utf-8")
     except urllib.error.HTTPError as exc:
         detail = response_detail(exc)
@@ -172,12 +208,17 @@ class GitLabStore:
             f"{self.base}/projects/{self.project}/repository/files/{encoded}/raw"
             f"?ref={urllib.parse.quote(self.branch)}"
         )
-        req = urllib.request.Request(url, headers=self._headers())
+        def build_request() -> urllib.request.Request:
+            return urllib.request.Request(url, headers=self._headers())
+
         try:
-            with urllib.request.urlopen(req, timeout=60) as resp:
+            with request_with_retry(build_request, 60) as resp:
                 return resp.read().decode("utf-8")
         except urllib.error.HTTPError as exc:
             if exc.code == 404:
+                detail = response_detail(exc)
+                if "project not found" in detail.lower():
+                    raise RuntimeError("gitlab project was not found") from exc
                 return None
             detail = response_detail(exc)
             suffix = f": {detail}" if detail else ""

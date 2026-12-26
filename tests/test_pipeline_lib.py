@@ -1,7 +1,11 @@
+import io
 import os
 import sys
 import unittest
+import urllib.error
+import urllib.request
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
@@ -12,8 +16,23 @@ from pipeline_lib import (
     gitlab_api_base,
     gitlab_project_id,
     jaccard,
+    request_with_retry,
     slugify,
 )
+
+
+class FakeResponse:
+    def __init__(self, body: bytes):
+        self._body = body
+
+    def read(self):
+        return self._body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        return False
 
 
 class PipelineLibTest(unittest.TestCase):
@@ -61,6 +80,31 @@ class PipelineLibTest(unittest.TestCase):
             gitlab_project_id("https://gitlab.com/group/cftp-wrtedt.git"),
             "group/cftp-wrtedt",
         )
+
+    def test_retries_transient_gitlab_502(self):
+        calls = {"count": 0}
+
+        def fake_urlopen(req, timeout=0):
+            calls["count"] += 1
+            if calls["count"] < 3:
+                raise urllib.error.HTTPError(
+                    req.full_url,
+                    502,
+                    "Bad Gateway",
+                    hdrs=None,
+                    fp=io.BytesIO(b"error code: 502\n"),
+                )
+            return FakeResponse(b"ok")
+
+        with patch("pipeline_lib.urllib.request.urlopen", side_effect=fake_urlopen), patch(
+            "pipeline_lib.time.sleep"
+        ):
+            with request_with_retry(
+                lambda: urllib.request.Request("https://gitlab.com/api/v4/projects"),
+                5,
+            ) as resp:
+                self.assertEqual(resp.read(), b"ok")
+        self.assertEqual(calls["count"], 3)
 
 
 if __name__ == "__main__":
