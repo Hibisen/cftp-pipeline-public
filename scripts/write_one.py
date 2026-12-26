@@ -1,0 +1,194 @@
+#!/usr/bin/env python3
+"""Write one theme. Logs counts only. Article text stays on GitLab and Notion."""
+
+from __future__ import annotations
+
+import json
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from pipeline_lib import (  # noqa: E402
+    GitLabStore,
+    NotionClient,
+    checkbox_on,
+    env,
+    extract_json_object,
+    openrouter_chat,
+    page_title,
+    require_env,
+    slugify,
+)
+
+ROOT = Path(__file__).resolve().parents[1]
+MAX_SOURCE_CHARS = 24000
+DONE_PROP = env("NOTION_KEYWORD_PROP_DRAFT_DONE", "下書き済")
+
+
+def load_prompt() -> str:
+    return (ROOT / "prompts" / "write_mode_b.md").read_text(encoding="utf-8")
+
+
+def pick_theme(notion: NotionClient, store: GitLabStore) -> dict | None:
+    database_id = require_env("NOTION_KEYWORD_DB_ID")
+    for page in notion.query_database(database_id):
+        title = page_title(page)
+        if not title:
+            continue
+        if checkbox_on(page, DONE_PROP):
+            continue
+        slug = slugify(title, page.get("id", ""))
+        manifest = store.get_file(f"sources/{slug}/manifest.json")
+        if not manifest:
+            continue
+        return {"title": title, "slug": slug, "page_id": page.get("id", "")}
+    return None
+
+
+def load_sources(store: GitLabStore, slug: str) -> tuple[list[dict], str]:
+    raw = store.get_file(f"sources/{slug}/manifest.json")
+    if not raw:
+        raise RuntimeError("manifest missing")
+    manifest = json.loads(raw)
+    items = manifest.get("items") or []
+    chunks: list[str] = []
+    sources: list[dict] = []
+    used = 0
+    for item in items:
+        path = item.get("path") or ""
+        url = item.get("url") or ""
+        title = item.get("title") or url
+        body = store.get_file(path) if path else None
+        if not body:
+            continue
+        sources.append({"title": title, "url": url})
+        piece = f"## {title}\nURL: {url}\n{body.strip()}\n"
+        if used + len(piece) > MAX_SOURCE_CHARS:
+            remain = MAX_SOURCE_CHARS - used
+            if remain > 200:
+                chunks.append(piece[:remain])
+            break
+        chunks.append(piece)
+        used += len(piece)
+    if not chunks:
+        raise RuntimeError("no source bodies")
+    return sources, "\n".join(chunks)
+
+
+def validate_draft(draft: dict) -> list[str]:
+    problems = []
+    for key in ("products_article", "issue_material", "entity_part"):
+        section = draft.get(key) or {}
+        if not str(section.get("body_markdown") or "").strip():
+            problems.append(f"{key} empty")
+    if not draft.get("sources"):
+        problems.append("sources empty")
+    return problems
+
+
+def notion_paragraphs(draft: dict) -> list[str]:
+    parts = [
+        "needs_review: "
+        + json.dumps(draft.get("needs_review") or {}, ensure_ascii=False),
+        "sources: " + json.dumps(draft.get("sources") or [], ensure_ascii=False),
+    ]
+    for key in ("products_article", "issue_material", "entity_part"):
+        section = draft.get(key) or {}
+        parts.append(f"{key}: {section.get('title') or ''}")
+        parts.append(str(section.get("body_markdown") or ""))
+    return parts
+
+
+def save_notion(notion: NotionClient, title: str, draft: dict) -> None:
+    database_id = require_env("NOTION_DRAFT_DB_ID")
+    title_prop = env("NOTION_DRAFT_PROP_TITLE", "テーマ名")
+    page = notion.find_page_by_title(database_id, title)
+    if page is None:
+        page = notion.create_page(database_id, title_prop, title)
+    notion.replace_body(page["id"], notion_paragraphs(draft))
+
+
+def mark_keyword_done(notion: NotionClient, page_id: str) -> None:
+    # Property update is best-effort. Missing checkbox must not fail the draft save.
+    from pipeline_lib import http_json
+
+    try:
+        http_json(
+            f"https://api.notion.com/v1/pages/{page_id}",
+            method="PATCH",
+            headers={
+                "Authorization": f"Bearer {notion.token}",
+                "Notion-Version": "2022-06-28",
+            },
+            payload={"properties": {DONE_PROP: {"checkbox": True}}},
+        )
+    except RuntimeError:
+        print("keyword checkbox was not updated")
+
+
+def main() -> int:
+    store = GitLabStore()
+    notion = NotionClient()
+    theme = pick_theme(notion, store)
+    if theme is None:
+        print("no theme with sources")
+        return 0
+
+    sources, source_text = load_sources(store, theme["slug"])
+    user_prompt = (
+        f"テーマ名: {theme['title']}\n"
+        f"参考資料件数: {len(sources)}\n\n"
+        f"{source_text}"
+    )
+    try:
+        raw = openrouter_chat(load_prompt(), user_prompt, "OPENROUTER_MODEL")
+        draft = extract_json_object(raw)
+    except Exception as exc:  # noqa: BLE001 - keep the hourly job from printing bodies
+        store.commit_files(
+            "pipeline: write failed",
+            {
+                f"runs/{theme['slug']}/last-error.json": json.dumps(
+                    {
+                        "ok": False,
+                        "stage": "write",
+                        "error_type": type(exc).__name__,
+                        "at": datetime.now(timezone.utc).isoformat(),
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                )
+            },
+        )
+        print("write failed")
+        return 1
+
+    if not draft.get("sources"):
+        draft["sources"] = sources
+    problems = validate_draft(draft)
+    folder = "drafts" if problems else "done"
+    draft_json = json.dumps(draft, ensure_ascii=False, indent=2)
+    store.commit_files(
+        "pipeline: save draft",
+        {
+            f"{folder}/{theme['slug']}/source_article.json": draft_json,
+            f"{folder}/{theme['slug']}/lint.json": json.dumps(
+                {"ok": not problems, "problems": problems},
+                ensure_ascii=False,
+                indent=2,
+            ),
+        },
+    )
+    if problems:
+        print(f"draft saved with {len(problems)} lint problems")
+        return 1
+
+    save_notion(notion, theme["title"], draft)
+    mark_keyword_done(notion, theme["page_id"])
+    print("draft saved")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

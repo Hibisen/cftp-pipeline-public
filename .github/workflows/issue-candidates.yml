@@ -1,0 +1,31 @@
+name: Issue candidates
+
+on:
+  workflow_dispatch:
+    inputs:
+      slug:
+        description: "GitLab issue-inbox の slug"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  candidates:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Pick candidates
+        env:
+          GITLAB_TOKEN: ${{ secrets.GITLAB_TOKEN }}
+          GITLAB_PROJECT: ${{ secrets.GITLAB_PROJECT }}
+          GITLAB_API_BASE: ${{ secrets.GITLAB_API_BASE }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          OPENROUTER_RANK_MODEL: ${{ secrets.OPENROUTER_RANK_MODEL }}
+          ISSUE_SLUG: ${{ inputs.slug }}
+        run: python3 scripts/issue_candidates.py
