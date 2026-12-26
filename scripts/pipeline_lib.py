@@ -1,0 +1,309 @@
+#!/usr/bin/env python3
+"""Shared helpers. Never print secret values or article bodies."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import urllib.error
+import urllib.parse
+import urllib.request
+from typing import Any
+
+FREE_SUFFIX = ":free"
+NOTION_VERSION = "2022-06-28"
+
+
+def env(name: str, default: str = "") -> str:
+    return os.environ.get(name, default).strip()
+
+
+def require_env(name: str) -> str:
+    value = env(name)
+    if not value:
+        raise SystemExit(f"missing environment variable: {name}")
+    return value
+
+
+def free_model(name: str) -> str:
+    model = env(name) or "nvidia/nemotron-3-ultra-550b-a55b:free"
+    if not model.endswith(FREE_SUFFIX):
+        raise SystemExit("refusing non-free OpenRouter model")
+    return model
+
+
+def http_json(
+    url: str,
+    *,
+    method: str = "GET",
+    headers: dict[str, str] | None = None,
+    payload: dict[str, Any] | None = None,
+    timeout: int = 120,
+) -> Any:
+    data = None if payload is None else json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(url, data=data, method=method)
+    for key, value in (headers or {}).items():
+        req.add_header(key, value)
+    if payload is not None:
+        req.add_header("Content-Type", "application/json")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8")
+    except urllib.error.HTTPError as exc:
+        raise RuntimeError(f"http {exc.code} for {method} {safe_url(url)}") from exc
+    if not raw:
+        return None
+    return json.loads(raw)
+
+
+def safe_url(url: str) -> str:
+    parsed = urllib.parse.urlsplit(url)
+    return urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, parsed.path, "", ""))
+
+
+def extract_json_object(text: str) -> dict[str, Any]:
+    text = text.strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```(?:json)?", "", text).strip()
+        text = re.sub(r"```$", "", text).strip()
+    try:
+        data = json.loads(text)
+        if isinstance(data, dict):
+            return data
+    except json.JSONDecodeError:
+        pass
+    start = text.find("{")
+    end = text.rfind("}")
+    if start == -1 or end <= start:
+        raise ValueError("model output was not JSON")
+    data = json.loads(text[start : end + 1])
+    if not isinstance(data, dict):
+        raise ValueError("model output was not a JSON object")
+    return data
+
+
+def slugify(title: str, page_id: str) -> str:
+    ascii_part = re.sub(r"[^a-zA-Z0-9]+", "-", title).strip("-").lower()
+    tail = re.sub(r"[^a-zA-Z0-9]", "", page_id)[-8:] or "item"
+    if ascii_part:
+        return f"{ascii_part[:40]}-{tail}"
+    return f"theme-{tail}"
+
+
+def bigrams(text: str) -> set[str]:
+    compact = re.sub(r"\s+", "", text.lower())
+    if len(compact) < 2:
+        return {compact} if compact else set()
+    return {compact[i : i + 2] for i in range(len(compact) - 1)}
+
+
+def jaccard(a: str, b: str) -> float:
+    left, right = bigrams(a), bigrams(b)
+    if not left or not right:
+        return 0.0
+    return len(left & right) / len(left | right)
+
+
+class GitLabStore:
+    def __init__(self) -> None:
+        self.base = env("GITLAB_API_BASE", "https://gitlab.com/api/v4").rstrip("/")
+        self.project = urllib.parse.quote(require_env("GITLAB_PROJECT"), safe="")
+        self.token = require_env("GITLAB_TOKEN")
+        self.branch = env("GITLAB_BRANCH", "main")
+
+    def _headers(self) -> dict[str, str]:
+        return {"PRIVATE-TOKEN": self.token}
+
+    def get_file(self, path: str) -> str | None:
+        encoded = urllib.parse.quote(path, safe="")
+        url = (
+            f"{self.base}/projects/{self.project}/repository/files/{encoded}/raw"
+            f"?ref={urllib.parse.quote(self.branch)}"
+        )
+        req = urllib.request.Request(url, headers=self._headers())
+        try:
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                return resp.read().decode("utf-8")
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                return None
+            raise RuntimeError(f"gitlab read failed: {exc.code}") from exc
+
+    def list_tree(self, path: str) -> list[dict[str, Any]]:
+        query = urllib.parse.urlencode(
+            {"path": path, "ref": self.branch, "per_page": 100}
+        )
+        url = f"{self.base}/projects/{self.project}/repository/tree?{query}"
+        try:
+            data = http_json(url, headers=self._headers())
+        except RuntimeError as exc:
+            if "http 404" in str(exc):
+                return []
+            raise
+        return data if isinstance(data, list) else []
+
+    def commit_files(self, message: str, files: dict[str, str]) -> None:
+        actions = []
+        for path, content in files.items():
+            exists = self.get_file(path) is not None
+            actions.append(
+                {
+                    "action": "update" if exists else "create",
+                    "file_path": path,
+                    "content": content,
+                }
+            )
+        http_json(
+            f"{self.base}/projects/{self.project}/repository/commits",
+            method="POST",
+            headers=self._headers(),
+            payload={
+                "branch": self.branch,
+                "commit_message": message,
+                "actions": actions,
+            },
+        )
+
+
+class NotionClient:
+    def __init__(self) -> None:
+        self.token = require_env("NOTION_API_TOKEN")
+
+    def _headers(self) -> dict[str, str]:
+        return {
+            "Authorization": f"Bearer {self.token}",
+            "Notion-Version": NOTION_VERSION,
+        }
+
+    def query_database(self, database_id: str) -> list[dict[str, Any]]:
+        results: list[dict[str, Any]] = []
+        cursor = None
+        while True:
+            payload: dict[str, Any] = {"page_size": 100}
+            if cursor:
+                payload["start_cursor"] = cursor
+            data = http_json(
+                f"https://api.notion.com/v1/databases/{database_id}/query",
+                method="POST",
+                headers=self._headers(),
+                payload=payload,
+            )
+            results.extend(data.get("results") or [])
+            if not data.get("has_more"):
+                break
+            cursor = data.get("next_cursor")
+        return results
+
+    def find_page_by_title(self, database_id: str, title: str) -> dict[str, Any] | None:
+        for page in self.query_database(database_id):
+            if page_title(page) == title:
+                return page
+        return None
+
+    def create_page(self, database_id: str, title_prop: str, title: str) -> dict[str, Any]:
+        return http_json(
+            "https://api.notion.com/v1/pages",
+            method="POST",
+            headers=self._headers(),
+            payload={
+                "parent": {"database_id": database_id},
+                "properties": {
+                    title_prop: {"title": [{"text": {"content": title[:200]}}]}
+                },
+            },
+        )
+
+    def replace_body(self, page_id: str, paragraphs: list[str]) -> None:
+        children = self._list_children(page_id)
+        for block in children:
+            http_json(
+                f"https://api.notion.com/v1/blocks/{block['id']}",
+                method="DELETE",
+                headers=self._headers(),
+            )
+        blocks = []
+        for paragraph in paragraphs:
+            for chunk in chunk_text(paragraph, 1800):
+                blocks.append(
+                    {
+                        "object": "block",
+                        "type": "paragraph",
+                        "paragraph": {
+                            "rich_text": [{"type": "text", "text": {"content": chunk}}]
+                        },
+                    }
+                )
+        for i in range(0, len(blocks), 90):
+            http_json(
+                f"https://api.notion.com/v1/blocks/{page_id}/children",
+                method="PATCH",
+                headers=self._headers(),
+                payload={"children": blocks[i : i + 90]},
+            )
+
+    def _list_children(self, page_id: str) -> list[dict[str, Any]]:
+        results: list[dict[str, Any]] = []
+        cursor = None
+        while True:
+            query = "page_size=100"
+            if cursor:
+                query += f"&start_cursor={urllib.parse.quote(cursor)}"
+            data = http_json(
+                f"https://api.notion.com/v1/blocks/{page_id}/children?{query}",
+                headers=self._headers(),
+            )
+            results.extend(data.get("results") or [])
+            if not data.get("has_more"):
+                break
+            cursor = data.get("next_cursor")
+        return results
+
+
+def page_title(page: dict[str, Any]) -> str:
+    props = page.get("properties") or {}
+    for prop in props.values():
+        if prop.get("type") == "title":
+            parts = prop.get("title") or []
+            return "".join(part.get("plain_text", "") for part in parts).strip()
+    return ""
+
+
+def checkbox_on(page: dict[str, Any], name: str) -> bool:
+    prop = (page.get("properties") or {}).get(name) or {}
+    return bool(prop.get("checkbox"))
+
+
+def chunk_text(text: str, size: int) -> list[str]:
+    text = text or " "
+    return [text[i : i + size] for i in range(0, len(text), size)] or [" "]
+
+
+def openrouter_chat(system_prompt: str, user_prompt: str, model_env: str) -> str:
+    model = free_model(model_env)
+    key = require_env("OPENROUTER_API_KEY")
+    data = http_json(
+        "https://openrouter.ai/api/v1/chat/completions",
+        method="POST",
+        headers={"Authorization": f"Bearer {key}"},
+        payload={
+            "model": model,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+        },
+        timeout=180,
+    )
+    choices = data.get("choices") or []
+    if not choices:
+        raise RuntimeError("openrouter returned no choices")
+    message = choices[0].get("message") or {}
+    content = message.get("content") or ""
+    if isinstance(content, list):
+        content = "".join(
+            part.get("text", "") for part in content if isinstance(part, dict)
+        )
+    if not str(content).strip():
+        raise RuntimeError("openrouter returned empty content")
+    return str(content)
