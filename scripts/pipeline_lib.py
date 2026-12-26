@@ -107,7 +107,7 @@ def jaccard(a: str, b: str) -> float:
 
 class GitLabStore:
     def __init__(self) -> None:
-        self.base = env("GITLAB_API_BASE", "https://gitlab.com/api/v4").rstrip("/")
+        self.base = (env("GITLAB_API_BASE") or "https://gitlab.com/api/v4").rstrip("/")
         self.project = urllib.parse.quote(require_env("GITLAB_PROJECT"), safe="")
         self.token = require_env("GITLAB_TOKEN")
         self.branch = env("GITLAB_BRANCH", "main")

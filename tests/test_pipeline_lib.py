@@ -5,7 +5,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
-from pipeline_lib import extract_json_object, free_model, jaccard, slugify
+from pipeline_lib import GitLabStore, extract_json_object, free_model, jaccard, slugify
 
 
 class PipelineLibTest(unittest.TestCase):
@@ -26,6 +26,16 @@ class PipelineLibTest(unittest.TestCase):
         with self.assertRaises(SystemExit):
             free_model("OPENROUTER_MODEL")
         os.environ.pop("OPENROUTER_MODEL", None)
+
+    def test_empty_gitlab_api_base_uses_default(self):
+        os.environ["GITLAB_API_BASE"] = ""
+        os.environ["GITLAB_PROJECT"] = "group/cftp-wrtedt"
+        os.environ["GITLAB_TOKEN"] = "token"
+        store = GitLabStore()
+        self.assertEqual(store.base, "https://gitlab.com/api/v4")
+        os.environ.pop("GITLAB_API_BASE", None)
+        os.environ.pop("GITLAB_PROJECT", None)
+        os.environ.pop("GITLAB_TOKEN", None)
 
 
 if __name__ == "__main__":
