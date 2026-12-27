@@ -10,13 +10,17 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
 from pipeline_lib import (
+    DEFAULT_FREE_MODEL,
     GitLabStore,
     extract_json_object,
     free_model,
+    free_model_chain,
     gitlab_api_base,
     gitlab_project_id,
     jaccard,
+    openrouter_chat,
     request_with_retry,
+    safe_failure_label,
     slugify,
 )
 
@@ -53,6 +57,54 @@ class PipelineLibTest(unittest.TestCase):
         with self.assertRaises(SystemExit):
             free_model("OPENROUTER_MODEL")
         os.environ.pop("OPENROUTER_MODEL", None)
+
+    def test_empty_model_uses_available_free_default(self):
+        os.environ.pop("OPENROUTER_MODEL", None)
+        self.assertEqual(free_model("OPENROUTER_MODEL"), DEFAULT_FREE_MODEL)
+        self.assertTrue(DEFAULT_FREE_MODEL.endswith(":free"))
+        self.assertEqual(free_model_chain("OPENROUTER_MODEL")[0], DEFAULT_FREE_MODEL)
+
+    def test_safe_failure_label_keeps_status_only(self):
+        exc = RuntimeError(
+            "http 404 for POST https://openrouter.ai/api/v1/chat/completions: Provider returned error"
+        )
+        self.assertEqual(safe_failure_label(exc), "http 404")
+        self.assertEqual(safe_failure_label(ValueError("model output was not JSON")), "model output was not JSON")
+
+    def test_openrouter_falls_back_when_first_free_model_returns_404(self):
+        os.environ["OPENROUTER_API_KEY"] = "test-key"
+        os.environ.pop("OPENROUTER_MODEL", None)
+        calls = []
+
+        def fake_http_json(url, **kwargs):
+            model = (kwargs.get("payload") or {}).get("model")
+            calls.append(model)
+            if model == DEFAULT_FREE_MODEL:
+                raise RuntimeError(
+                    "http 404 for POST https://openrouter.ai/api/v1/chat/completions: Provider returned error"
+                )
+            return {"choices": [{"message": {"content": "{\"ok\": true}"}}]}
+
+        with patch("pipeline_lib.http_json", side_effect=fake_http_json):
+            text = openrouter_chat("system", "user", "OPENROUTER_MODEL")
+        self.assertEqual(text, "{\"ok\": true}")
+        self.assertEqual(calls[0], DEFAULT_FREE_MODEL)
+        self.assertNotEqual(calls[1], DEFAULT_FREE_MODEL)
+        os.environ.pop("OPENROUTER_API_KEY", None)
+
+    def test_openrouter_does_not_fallback_on_auth_error(self):
+        os.environ["OPENROUTER_API_KEY"] = "test-key"
+        os.environ.pop("OPENROUTER_MODEL", None)
+
+        def fake_http_json(url, **kwargs):
+            raise RuntimeError(
+                "http 401 for POST https://openrouter.ai/api/v1/chat/completions: unauthorized"
+            )
+
+        with patch("pipeline_lib.http_json", side_effect=fake_http_json):
+            with self.assertRaises(RuntimeError):
+                openrouter_chat("system", "user", "OPENROUTER_MODEL")
+        os.environ.pop("OPENROUTER_API_KEY", None)
 
     def test_empty_gitlab_api_base_uses_default(self):
         os.environ["GITLAB_API_BASE"] = ""

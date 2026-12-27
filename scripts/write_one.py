@@ -19,6 +19,7 @@ from pipeline_lib import (  # noqa: E402
     openrouter_chat,
     page_title,
     require_env,
+    safe_failure_label,
     slugify,
 )
 from research_sources import pick_research_theme  # noqa: E402
@@ -162,6 +163,7 @@ def main() -> int:
         raw = openrouter_chat(load_prompt(), user_prompt, "OPENROUTER_MODEL")
         draft = extract_json_object(raw)
     except Exception as exc:  # noqa: BLE001 - keep the hourly job from printing bodies
+        reason = safe_failure_label(exc)
         store.commit_files(
             "pipeline: write failed",
             {
@@ -170,6 +172,7 @@ def main() -> int:
                         "ok": False,
                         "stage": "write",
                         "error_type": type(exc).__name__,
+                        "reason": reason,
                         "at": datetime.now(timezone.utc).isoformat(),
                     },
                     ensure_ascii=False,
@@ -177,7 +180,7 @@ def main() -> int:
                 )
             },
         )
-        print("write failed")
+        print(f"write failed: {reason}")
         return 1
 
     if not draft.get("sources"):

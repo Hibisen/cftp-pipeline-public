@@ -10,7 +10,7 @@
 | `GITLAB_PROJECT` | 例: `名前空間/cftp-wrtedt`。プロジェクトの URL でもよい |
 | `GITLAB_API_BASE` | 省略、または空のときは `https://gitlab.com/api/v4`。プロジェクト画面の URL は使わない |
 | `OPENROUTER_API_KEY` | OpenRouter。モデルは `:free` のみ |
-| `OPENROUTER_MODEL` | 省略時は `nvidia/nemotron-3-ultra-550b-a55b:free` |
+| `OPENROUTER_MODEL` | 省略時は `nvidia/nemotron-3.5-lightning:free`。その無料モデルが応答しないときは、別の `:free` モデルを順に試す |
 | `OPENROUTER_RANK_MODEL` | 省略時は執筆と同じ無料モデル |
 | `NOTION_API_TOKEN` | Notion |
 | `NOTION_KEYWORD_DB_ID` | キーワードリスト。`NOTION_KEYWORD_RESEARCH_DB_ID` が空のときだけ使う |
@@ -29,4 +29,5 @@
 - GitLab が 502 や 503 を返したときは、読み取りを数回やり直す。それでも失敗したら、少し待ってから workflow を再実行する。
 - 調査データベースを使うときは、Secret `NOTION_KEYWORD_RESEARCH_DB_ID` を入れる。Notion の連携に、そのデータベースを共有する。
 - 参考資料の本文が1件も無いキーワードは飛ばす。
+- ログが `sources saved` のあと `write failed` なら、参考資料は GitLab に残っている。`write failed:` の後ろが `http 404` なら、無料モデルの提供側が応答していない。同じ資料でもう一度実行できる。
 - サイトへの掲載はしない。
