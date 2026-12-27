@@ -17,6 +17,25 @@ NOTION_VERSION = "2022-06-28"
 DEFAULT_GITLAB_API = "https://gitlab.com/api/v4"
 RETRYABLE_HTTP = {429, 500, 502, 503, 504}
 RETRY_ATTEMPTS = 4
+# Ultra is the earlier default. Use Lightning first while Ultra returns provider 404.
+DEFAULT_FREE_MODEL = "nvidia/nemotron-3.5-lightning:free"
+FREE_MODEL_FALLBACKS = (
+    DEFAULT_FREE_MODEL,
+    "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
+    "nvidia/nemotron-3.5-super-vl:free",
+    "nvidia/nemotron-3-ultra-550b-a55b:free",
+)
+OPENROUTER_FALLBACK_MARKERS = (
+    "http 404",
+    "http 408",
+    "http 429",
+    "http 500",
+    "http 502",
+    "http 503",
+    "http 504",
+    "openrouter returned no choices",
+    "openrouter returned empty content",
+)
 
 
 def env(name: str, default: str = "") -> str:
@@ -31,10 +50,45 @@ def require_env(name: str) -> str:
 
 
 def free_model(name: str) -> str:
-    model = env(name) or "nvidia/nemotron-3-ultra-550b-a55b:free"
+    model = env(name) or DEFAULT_FREE_MODEL
     if not model.endswith(FREE_SUFFIX):
         raise SystemExit("refusing non-free OpenRouter model")
     return model
+
+
+def free_model_chain(name: str) -> list[str]:
+    preferred = free_model(name)
+    chain = [preferred]
+    for model in FREE_MODEL_FALLBACKS:
+        if model not in chain:
+            chain.append(model)
+    return chain
+
+
+def provider_can_fallback(exc: Exception) -> bool:
+    if isinstance(exc, (TimeoutError, urllib.error.URLError)):
+        return True
+    text = str(exc)
+    return any(marker in text for marker in OPENROUTER_FALLBACK_MARKERS)
+
+
+def safe_failure_label(exc: Exception) -> str:
+    text = str(exc).replace("\n", " ")
+    match = re.search(r"http (\d{3})", text)
+    if match:
+        return f"http {match.group(1)}"
+    known = {
+        "openrouter returned no choices",
+        "openrouter returned empty content",
+        "openrouter free models failed",
+        "model output was not JSON",
+        "model output was not a JSON object",
+        "manifest missing",
+        "no source bodies",
+    }
+    if text in known:
+        return text
+    return type(exc).__name__
 
 
 def gitlab_api_base(raw: str) -> str:
@@ -409,9 +463,29 @@ def chunk_text(text: str, size: int) -> list[str]:
     return [text[i : i + size] for i in range(0, len(text), size)] or [" "]
 
 
-def openrouter_chat(system_prompt: str, user_prompt: str, model_env: str) -> str:
-    model = free_model(model_env)
-    key = require_env("OPENROUTER_API_KEY")
+def _message_text(message: dict[str, Any]) -> str:
+    content = message.get("content") or ""
+    if isinstance(content, list):
+        content = "".join(
+            part.get("text", "") for part in content if isinstance(part, dict)
+        )
+    text = str(content).strip()
+    if text:
+        return text
+    reasoning = message.get("reasoning") or ""
+    if isinstance(reasoning, list):
+        reasoning = "".join(
+            part.get("text", "") for part in reasoning if isinstance(part, dict)
+        )
+    return str(reasoning).strip()
+
+
+def _openrouter_chat_once(
+    model: str,
+    system_prompt: str,
+    user_prompt: str,
+    key: str,
+) -> str:
     data = http_json(
         "https://openrouter.ai/api/v1/chat/completions",
         method="POST",
@@ -429,11 +503,52 @@ def openrouter_chat(system_prompt: str, user_prompt: str, model_env: str) -> str
     if not choices:
         raise RuntimeError("openrouter returned no choices")
     message = choices[0].get("message") or {}
-    content = message.get("content") or ""
-    if isinstance(content, list):
-        content = "".join(
-            part.get("text", "") for part in content if isinstance(part, dict)
-        )
-    if not str(content).strip():
+    content = _message_text(message if isinstance(message, dict) else {})
+    if not content:
         raise RuntimeError("openrouter returned empty content")
-    return str(content)
+    return content
+
+
+def _openrouter_chat_with_retry(
+    model: str,
+    system_prompt: str,
+    user_prompt: str,
+    key: str,
+) -> str:
+    last_error: Exception | None = None
+    for attempt in range(1, RETRY_ATTEMPTS + 1):
+        try:
+            return _openrouter_chat_once(model, system_prompt, user_prompt, key)
+        except RuntimeError as exc:
+            last_error = exc
+            text = str(exc)
+            retryable = any(
+                marker in text
+                for marker in ("http 429", "http 500", "http 502", "http 503", "http 504")
+            )
+            if not retryable or attempt == RETRY_ATTEMPTS:
+                raise
+            print(f"transient openrouter error, retry {attempt}")
+            time.sleep(2 ** (attempt - 1))
+        except (TimeoutError, urllib.error.URLError) as exc:
+            last_error = exc
+            if attempt == RETRY_ATTEMPTS:
+                raise
+            print(f"transient openrouter network error, retry {attempt}")
+            time.sleep(2 ** (attempt - 1))
+    raise RuntimeError("openrouter free models failed") from last_error
+
+
+def openrouter_chat(system_prompt: str, user_prompt: str, model_env: str) -> str:
+    key = require_env("OPENROUTER_API_KEY")
+    last_error: Exception | None = None
+    chain = free_model_chain(model_env)
+    for index, model in enumerate(chain):
+        try:
+            return _openrouter_chat_with_retry(model, system_prompt, user_prompt, key)
+        except Exception as exc:  # noqa: BLE001 - caller logs a safe label only
+            last_error = exc
+            if not provider_can_fallback(exc) or index == len(chain) - 1:
+                raise
+            print("free model unavailable, trying next")
+    raise RuntimeError("openrouter free models failed") from last_error
