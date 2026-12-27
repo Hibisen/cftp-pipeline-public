@@ -26,7 +26,46 @@ from research_sources import pick_research_theme  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 MAX_SOURCE_CHARS = 24000
+MIN_ARTICLE_CHARS = 1000
+WRITE_ATTEMPTS = 3
+WRITE_TIMEOUT_SECONDS = 360
 DONE_PROP = env("NOTION_KEYWORD_PROP_DRAFT_DONE", "下書き済")
+PRODUCT_CATEGORIES = {
+    "food",
+    "beauty",
+    "health",
+    "kitchen",
+    "home",
+    "cleaning",
+    "appliance",
+    "electronics",
+    "office",
+    "baby",
+    "toy",
+    "pet",
+    "fashion",
+    "sports-outdoor",
+    "travel",
+    "event",
+    "energy",
+    "mobility",
+    "finance",
+    "housing",
+    "agriculture",
+    "material",
+    "service",
+}
+CATEGORY_ALIASES = {
+    "drinks": "food",
+    "beverage": "food",
+    "seafood": "food",
+    "personal-care": "beauty",
+    "daily-goods": "home",
+    "household": "home",
+    "lifestyle": "home",
+    "sports": "sports-outdoor",
+    "outdoor": "sports-outdoor",
+}
 
 
 def load_prompt() -> str:
@@ -79,15 +118,69 @@ def load_sources(store: GitLabStore, slug: str) -> tuple[list[dict], str]:
     return sources, "\n".join(chunks)
 
 
+def article_chars(text: str) -> int:
+    return len("".join(str(text or "").split()))
+
+
+def normalize_category(raw: str) -> str:
+    value = str(raw or "").strip().lower().replace("_", "-").replace(" ", "-")
+    if value in PRODUCT_CATEGORIES:
+        return value
+    return CATEGORY_ALIASES.get(value, "")
+
+
+def draft_category(draft: dict) -> str:
+    section = draft.get("products_article") or {}
+    return normalize_category(str(section.get("category_guess") or ""))
+
+
 def validate_draft(draft: dict) -> list[str]:
     problems = []
     for key in ("products_article", "issue_material", "entity_part"):
         section = draft.get(key) or {}
-        if not str(section.get("body_markdown") or "").strip():
+        body = str(section.get("body_markdown") or "")
+        if not body.strip():
             problems.append(f"{key} empty")
+        elif article_chars(body) < MIN_ARTICLE_CHARS:
+            problems.append(f"{key} short")
     if not draft.get("sources"):
         problems.append("sources empty")
+    if not draft_category(draft):
+        problems.append("category empty")
     return problems
+
+
+def write_draft(user_prompt: str, sources: list[dict]) -> dict:
+    prompt = load_prompt()
+    last_draft: dict | None = None
+    last_problems: list[str] = []
+    for attempt in range(1, WRITE_ATTEMPTS + 1):
+        request = user_prompt
+        if last_problems:
+            counts = []
+            for key in ("products_article", "issue_material", "entity_part"):
+                body = str(((last_draft or {}).get(key) or {}).get("body_markdown") or "")
+                counts.append(f"{key} {article_chars(body)}字")
+            request = (
+                user_prompt
+                + "\n\n前回の出力は条件を満たしていません。"
+                + "、".join(counts)
+                + "。各 body_markdown を空白を除いて1000字以上にし、category_guess を指定の一覧から入れて、JSONだけを返してください。"
+            )
+            print(f"draft incomplete, retry {attempt - 1}")
+        raw = openrouter_chat(
+            prompt,
+            request,
+            "OPENROUTER_MODEL",
+            timeout=WRITE_TIMEOUT_SECONDS,
+        )
+        last_draft = extract_json_object(raw)
+        if not last_draft.get("sources"):
+            last_draft["sources"] = sources
+        last_problems = validate_draft(last_draft)
+        if not last_problems:
+            return last_draft
+    return last_draft or {}
 
 
 def notion_paragraphs(draft: dict) -> list[str]:
@@ -104,11 +197,30 @@ def notion_paragraphs(draft: dict) -> list[str]:
 
 
 def save_notion(notion: NotionClient, title: str, draft: dict) -> None:
+    from pipeline_lib import http_json
+
     database_id = require_env("NOTION_DRAFT_DB_ID")
     title_prop = env("NOTION_DRAFT_PROP_TITLE", "テーマ名")
+    category_prop = env("NOTION_DRAFT_PROP_CATEGORY", "カテゴリ")
+    category = draft_category(draft)
     page = notion.find_page_by_title(database_id, title)
     if page is None:
         page = notion.create_page(database_id, title_prop, title)
+    http_json(
+        f"https://api.notion.com/v1/pages/{page['id']}",
+        method="PATCH",
+        headers={
+            "Authorization": f"Bearer {notion.token}",
+            "Notion-Version": "2022-06-28",
+        },
+        payload={
+            "properties": {
+                category_prop: {
+                    "rich_text": [{"type": "text", "text": {"content": category[:200]}}]
+                }
+            }
+        },
+    )
     notion.replace_body(page["id"], notion_paragraphs(draft))
 
 
@@ -160,8 +272,7 @@ def main() -> int:
         f"{source_text}"
     )
     try:
-        raw = openrouter_chat(load_prompt(), user_prompt, "OPENROUTER_MODEL")
-        draft = extract_json_object(raw)
+        draft = write_draft(user_prompt, sources)
     except Exception as exc:  # noqa: BLE001 - keep the hourly job from printing bodies
         reason = safe_failure_label(exc)
         store.commit_files(
@@ -200,7 +311,7 @@ def main() -> int:
         },
     )
     if problems:
-        print(f"draft saved with {len(problems)} lint problems")
+        print("draft saved with " + ", ".join(problems))
         return 1
 
     save_notion(notion, theme["title"], draft)
