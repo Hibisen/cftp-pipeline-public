@@ -13,10 +13,13 @@
 | `OPENROUTER_MODEL` | 省略時は `nvidia/nemotron-3-ultra-550b-a55b:free` |
 | `OPENROUTER_RANK_MODEL` | 省略時は執筆と同じ無料モデル |
 | `NOTION_API_TOKEN` | Notion |
-| `NOTION_KEYWORD_DB_ID` | キーワードリスト |
+| `NOTION_KEYWORD_DB_ID` | キーワードリスト。`NOTION_KEYWORD_RESEARCH_DB_ID` が空のときだけ使う |
+| `NOTION_KEYWORD_RESEARCH_DB_ID` | 「キーワード調査 2026-10」。同じ `キーワード` の行を1テーマにまとめる |
 | `NOTION_DRAFT_DB_ID` | 執筆 DB |
 
-キーワードリストには、タイトル列と、チェックボックス `下書き済` を用意する。列名は Secret ではなく、必要なら環境変数 `NOTION_KEYWORD_PROP_DRAFT_DONE` で変える。
+キーワードリストを使うときは、タイトル列と、チェックボックス `下書き済` を用意する。列名は Secret ではなく、必要なら環境変数 `NOTION_KEYWORD_PROP_DRAFT_DONE` で変える。
+
+調査データベースを使うときは、列 `キーワード`、`URL`、`順位`、チェックボックス `下書き` と、ページ本文が必要。執筆ジョブは、未完了のキーワード1件について、本文と `manifest.json` を GitLab に置いてから下書きを書く。成功したら、そのキーワードの行の `下書き` をオンにする。
 
 ## 動かないとき
 
@@ -24,5 +27,6 @@
 - GitLab の読み取りが 403 なら、ログの `gitlab read failed` の後ろを見る。`response was HTML` なら `GITLAB_API_BASE` が API の住所ではない。JSON の権限メッセージなら、トークンの権限か対象プロジェクトが足りない。
 - リポジトリが空でも、権限があれば読み取りは 404 になり、ジョブは「参考資料なし」で止まる。
 - GitLab が 502 や 503 を返したときは、読み取りを数回やり直す。それでも失敗したら、少し待ってから workflow を再実行する。
-- 参考資料の manifest が無いテーマは飛ばす。
+- 調査データベースを使うときは、Secret `NOTION_KEYWORD_RESEARCH_DB_ID` を入れる。Notion の連携に、そのデータベースを共有する。
+- 参考資料の本文が1件も無いキーワードは飛ばす。
 - サイトへの掲載はしない。
