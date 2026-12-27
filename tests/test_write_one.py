@@ -4,7 +4,16 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
-from write_one import article_chars, draft_category, normalize_category, validate_draft
+from write_one import (
+    append_sources,
+    article_chars,
+    attach_source_lists,
+    body_without_sources,
+    draft_category,
+    normalize_category,
+    notion_paragraphs,
+    validate_draft,
+)
 
 
 def draft(product_chars, issue_chars, entity_chars, category="food"):
@@ -41,6 +50,36 @@ class WriteOneTest(unittest.TestCase):
     def test_unknown_category_is_rejected(self):
         problems = validate_draft(draft(1000, 1000, 1000, category="unknown-label"))
         self.assertIn("category empty", problems)
+
+    def test_source_list_is_not_counted_as_article_length(self):
+        item = draft(999, 1000, 1000)
+        item["products_article"]["body_markdown"] = append_sources(
+            item["products_article"]["body_markdown"],
+            item["sources"],
+        )
+        problems = validate_draft(item)
+        self.assertIn("products_article short", problems)
+
+    def test_each_article_ends_with_source_names_and_urls(self):
+        item = attach_source_lists(draft(1000, 1000, 1000))
+        for key in ("products_article", "issue_material", "entity_part"):
+            body = item[key]["body_markdown"]
+            self.assertTrue(body.endswith("https://example.com"))
+            self.assertIn("- 例\nhttps://example.com", body)
+            self.assertEqual(article_chars(body_without_sources(body)), 1000)
+        again = attach_source_lists(item)
+        self.assertEqual(
+            again["products_article"]["body_markdown"].count("参考資料"),
+            1,
+        )
+
+    def test_notion_paragraphs_include_sources_on_each_article(self):
+        paragraphs = notion_paragraphs(draft(1000, 1000, 1000))
+        bodies = [text for text in paragraphs if text.startswith(("あ", "い", "う"))]
+        self.assertEqual(len(bodies), 3)
+        for body in bodies:
+            self.assertIn("参考資料", body)
+            self.assertIn("https://example.com", body)
 
 
 if __name__ == "__main__":
