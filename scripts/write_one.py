@@ -21,6 +21,7 @@ from pipeline_lib import (  # noqa: E402
     require_env,
     slugify,
 )
+from research_sources import pick_research_theme  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 MAX_SOURCE_CHARS = 24000
@@ -110,7 +111,7 @@ def save_notion(notion: NotionClient, title: str, draft: dict) -> None:
     notion.replace_body(page["id"], notion_paragraphs(draft))
 
 
-def mark_keyword_done(notion: NotionClient, page_id: str) -> None:
+def mark_keyword_done(notion: NotionClient, page_id: str, prop: str = DONE_PROP) -> None:
     # Property update is best-effort. Missing checkbox must not fail the draft save.
     from pipeline_lib import http_json
 
@@ -122,17 +123,31 @@ def mark_keyword_done(notion: NotionClient, page_id: str) -> None:
                 "Authorization": f"Bearer {notion.token}",
                 "Notion-Version": "2022-06-28",
             },
-            payload={"properties": {DONE_PROP: {"checkbox": True}}},
+            payload={"properties": {prop: {"checkbox": True}}},
         )
     except RuntimeError:
         print("keyword checkbox was not updated")
+
+
+def mark_theme_done(notion: NotionClient, theme: dict) -> None:
+    prop = theme.get("done_prop") or DONE_PROP
+    page_ids = theme.get("page_ids") or [theme.get("page_id", "")]
+    for page_id in page_ids:
+        if page_id:
+            mark_keyword_done(notion, page_id, prop)
 
 
 def main() -> int:
     store = GitLabStore()
     store.check_access()
     notion = NotionClient()
-    theme = pick_theme(notion, store)
+    research_db = env("NOTION_KEYWORD_RESEARCH_DB_ID")
+    if research_db:
+        theme = pick_research_theme(notion, store, research_db)
+        if theme is not None:
+            theme["done_prop"] = "下書き"
+    else:
+        theme = pick_theme(notion, store)
     if theme is None:
         print("no theme with sources")
         return 0
@@ -186,7 +201,7 @@ def main() -> int:
         return 1
 
     save_notion(notion, theme["title"], draft)
-    mark_keyword_done(notion, theme["page_id"])
+    mark_theme_done(notion, theme)
     print("draft saved")
     return 0
 

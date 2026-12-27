@@ -30,5 +30,6 @@ jobs:
           OPENROUTER_MODEL: ${{ secrets.OPENROUTER_MODEL }}
           NOTION_API_TOKEN: ${{ secrets.NOTION_API_TOKEN }}
           NOTION_KEYWORD_DB_ID: ${{ secrets.NOTION_KEYWORD_DB_ID }}
+          NOTION_KEYWORD_RESEARCH_DB_ID: ${{ secrets.NOTION_KEYWORD_RESEARCH_DB_ID }}
           NOTION_DRAFT_DB_ID: ${{ secrets.NOTION_DRAFT_DB_ID }}
         run: python3 scripts/write_one.py

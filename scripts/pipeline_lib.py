@@ -225,17 +225,25 @@ class GitLabStore:
             raise RuntimeError(f"gitlab read failed: {exc.code}{suffix}") from exc
 
     def list_tree(self, path: str) -> list[dict[str, Any]]:
-        query = urllib.parse.urlencode(
-            {"path": path, "ref": self.branch, "per_page": 100}
-        )
-        url = f"{self.base}/projects/{self.project}/repository/tree?{query}"
-        try:
-            data = http_json(url, headers=self._headers())
-        except RuntimeError as exc:
-            if "http 404" in str(exc):
-                return []
-            raise
-        return data if isinstance(data, list) else []
+        results: list[dict[str, Any]] = []
+        page = 1
+        while True:
+            query = urllib.parse.urlencode(
+                {"path": path, "ref": self.branch, "per_page": 100, "page": page}
+            )
+            url = f"{self.base}/projects/{self.project}/repository/tree?{query}"
+            try:
+                data = http_json(url, headers=self._headers())
+            except RuntimeError as exc:
+                if "http 404" in str(exc):
+                    return []
+                raise
+            batch = data if isinstance(data, list) else []
+            results.extend(batch)
+            if len(batch) < 100:
+                break
+            page += 1
+        return results
 
     def commit_files(self, message: str, files: dict[str, str]) -> None:
         actions = []
@@ -336,6 +344,21 @@ class NotionClient:
                 payload={"children": blocks[i : i + 90]},
             )
 
+    def page_text(self, page_id: str) -> str:
+        return "\n".join(self._block_texts(page_id, 0)).strip()
+
+    def _block_texts(self, block_id: str, depth: int) -> list[str]:
+        if depth > 4:
+            return []
+        lines: list[str] = []
+        for block in self._list_children(block_id):
+            text = block_plain(block)
+            if text:
+                lines.append(text)
+            if block.get("has_children"):
+                lines.extend(self._block_texts(block["id"], depth + 1))
+        return lines
+
     def _list_children(self, page_id: str) -> list[dict[str, Any]]:
         results: list[dict[str, Any]] = []
         cursor = None
@@ -352,6 +375,19 @@ class NotionClient:
                 break
             cursor = data.get("next_cursor")
         return results
+
+
+def rich_text_plain(page: dict[str, Any], name: str) -> str:
+    prop = (page.get("properties") or {}).get(name) or {}
+    parts = prop.get("rich_text") or prop.get("title") or []
+    return "".join(part.get("plain_text", "") for part in parts).strip()
+
+
+def block_plain(block: dict[str, Any]) -> str:
+    kind = block.get("type") or ""
+    data = block.get(kind) or {}
+    parts = data.get("rich_text") or []
+    return "".join(part.get("plain_text", "") for part in parts).strip()
 
 
 def page_title(page: dict[str, Any]) -> str:
