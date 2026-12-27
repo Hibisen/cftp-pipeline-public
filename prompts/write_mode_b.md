@@ -4,6 +4,8 @@
 - 資料にない数値、固有の実績、受賞、シェアは書かない。不明な点は needs_review に残す。
 - 参考資料の文章を長く転載しない。要点を自分の文で書く。
 - product は商品・サービスの説明。issue は企業名を主題にしない課題の説明。entity は事業者の取り組み。
+- products_article、issue_material、entity_part の body_markdown は、それぞれ空白を除いて1000字以上にする。同じ文の繰り返しで字数を埋めない。
+- category_guess は次のどれか1つ: food, beauty, health, kitchen, home, cleaning, appliance, electronics, office, baby, toy, pet, fashion, sports-outdoor, travel, event, energy, mobility, finance, housing, agriculture, material, service
 - 出力は JSON だけ。前後に説明文を付けない。
 
 JSON の形:

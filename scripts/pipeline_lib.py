@@ -485,6 +485,7 @@ def _openrouter_chat_once(
     system_prompt: str,
     user_prompt: str,
     key: str,
+    timeout: int = 180,
 ) -> str:
     data = http_json(
         "https://openrouter.ai/api/v1/chat/completions",
@@ -497,7 +498,7 @@ def _openrouter_chat_once(
                 {"role": "user", "content": user_prompt},
             ],
         },
-        timeout=180,
+        timeout=timeout,
     )
     choices = data.get("choices") or []
     if not choices:
@@ -514,11 +515,14 @@ def _openrouter_chat_with_retry(
     system_prompt: str,
     user_prompt: str,
     key: str,
+    timeout: int = 180,
 ) -> str:
     last_error: Exception | None = None
     for attempt in range(1, RETRY_ATTEMPTS + 1):
         try:
-            return _openrouter_chat_once(model, system_prompt, user_prompt, key)
+            return _openrouter_chat_once(
+                model, system_prompt, user_prompt, key, timeout=timeout
+            )
         except RuntimeError as exc:
             last_error = exc
             text = str(exc)
@@ -539,13 +543,20 @@ def _openrouter_chat_with_retry(
     raise RuntimeError("openrouter free models failed") from last_error
 
 
-def openrouter_chat(system_prompt: str, user_prompt: str, model_env: str) -> str:
+def openrouter_chat(
+    system_prompt: str,
+    user_prompt: str,
+    model_env: str,
+    timeout: int = 180,
+) -> str:
     key = require_env("OPENROUTER_API_KEY")
     last_error: Exception | None = None
     chain = free_model_chain(model_env)
     for index, model in enumerate(chain):
         try:
-            return _openrouter_chat_with_retry(model, system_prompt, user_prompt, key)
+            return _openrouter_chat_with_retry(
+                model, system_prompt, user_prompt, key, timeout=timeout
+            )
         except Exception as exc:  # noqa: BLE001 - caller logs a safe label only
             last_error = exc
             if not provider_can_fallback(exc) or index == len(chain) - 1:
