@@ -11,6 +11,7 @@ from pipeline_lib import (
     GitLabStore,
     NotionClient,
     checkbox_on,
+    env,
     page_title,
     rich_text_plain,
     slugify,
@@ -20,6 +21,7 @@ KEYWORD_PROP = "キーワード"
 URL_PROP = "URL"
 RANK_PROP = "順位"
 DONE_PROP = "下書き"
+HOLD_PROP = env("NOTION_KEYWORD_RESEARCH_PROP_HOLD", "執筆保留")
 
 
 def research_slug(keyword: str) -> str:
@@ -54,6 +56,10 @@ def group_by_keyword(pages: list[dict[str, Any]]) -> list[tuple[str, list[dict[s
 
 def group_done(rows: list[dict[str, Any]]) -> bool:
     return bool(rows) and all(checkbox_on(row, DONE_PROP) for row in rows)
+
+
+def group_on_hold(rows: list[dict[str, Any]], hold_prop: str = HOLD_PROP) -> bool:
+    return bool(rows) and any(checkbox_on(row, hold_prop) for row in rows)
 
 
 def source_files(
@@ -98,6 +104,8 @@ def pick_research_theme(notion: NotionClient, store: GitLabStore, database_id: s
     skipped = 0
     for keyword, rows in group_by_keyword(pages):
         if group_done(rows):
+            continue
+        if group_on_hold(rows):
             continue
         slug = research_slug(keyword)
         if slug not in existing:
