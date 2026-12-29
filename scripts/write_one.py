@@ -118,8 +118,55 @@ def load_sources(store: GitLabStore, slug: str) -> tuple[list[dict], str]:
     return sources, "\n".join(chunks)
 
 
+SOURCE_HEADING = "参考資料"
+
+
 def article_chars(text: str) -> int:
     return len("".join(str(text or "").split()))
+
+
+def body_without_sources(text: str) -> str:
+    value = str(text or "")
+    marker = "\n" + SOURCE_HEADING + "\n"
+    index = value.rfind(marker)
+    if index == -1:
+        if value.startswith(SOURCE_HEADING + "\n"):
+            return ""
+        return value
+    return value[:index].rstrip()
+
+
+def source_footer(sources: list) -> str:
+    lines = []
+    for item in sources or []:
+        title = str((item or {}).get("title") or "").strip()
+        url = str((item or {}).get("url") or "").strip()
+        if title and url:
+            lines.append(f"- {title}\n{url}")
+        elif title or url:
+            lines.append(f"- {title or url}")
+    if not lines:
+        return ""
+    return SOURCE_HEADING + "\n" + "\n".join(lines)
+
+
+def append_sources(body: str, sources: list) -> str:
+    base = body_without_sources(body).rstrip()
+    footer = source_footer(sources)
+    if not footer:
+        return base
+    if not base:
+        return footer
+    return base + "\n\n" + footer
+
+
+def attach_source_lists(draft: dict) -> dict:
+    sources = draft.get("sources") or []
+    for key in ("products_article", "issue_material", "entity_part"):
+        section = dict(draft.get(key) or {})
+        section["body_markdown"] = append_sources(str(section.get("body_markdown") or ""), sources)
+        draft[key] = section
+    return draft
 
 
 def normalize_category(raw: str) -> str:
@@ -138,7 +185,7 @@ def validate_draft(draft: dict) -> list[str]:
     problems = []
     for key in ("products_article", "issue_material", "entity_part"):
         section = draft.get(key) or {}
-        body = str(section.get("body_markdown") or "")
+        body = body_without_sources(str(section.get("body_markdown") or ""))
         if not body.strip():
             problems.append(f"{key} empty")
         elif article_chars(body) < MIN_ARTICLE_CHARS:
@@ -159,7 +206,9 @@ def write_draft(user_prompt: str, sources: list[dict]) -> dict:
         if last_problems:
             counts = []
             for key in ("products_article", "issue_material", "entity_part"):
-                body = str(((last_draft or {}).get(key) or {}).get("body_markdown") or "")
+                body = body_without_sources(
+                    str(((last_draft or {}).get(key) or {}).get("body_markdown") or "")
+                )
                 counts.append(f"{key} {article_chars(body)}字")
             request = (
                 user_prompt
@@ -192,7 +241,7 @@ def notion_paragraphs(draft: dict) -> list[str]:
     for key in ("products_article", "issue_material", "entity_part"):
         section = draft.get(key) or {}
         parts.append(f"{key}: {section.get('title') or ''}")
-        parts.append(str(section.get("body_markdown") or ""))
+        parts.append(append_sources(str(section.get("body_markdown") or ""), draft.get("sources") or []))
     return parts
 
 
@@ -315,6 +364,8 @@ def main() -> int:
     if not draft.get("sources"):
         draft["sources"] = sources
     problems = validate_draft(draft)
+    if not problems:
+        attach_source_lists(draft)
     folder = "drafts" if problems else "done"
     draft_json = json.dumps(draft, ensure_ascii=False, indent=2)
     store.commit_files(

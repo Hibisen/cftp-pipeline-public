@@ -5,6 +5,7 @@
 - 参考資料の文章を長く転載しない。要点を自分の文で書く。
 - product は商品・サービスの説明。issue は企業名を主題にしない課題の説明。entity は事業者の取り組み。
 - products_article、issue_material、entity_part の body_markdown は、それぞれ空白を除いて1000字以上にする。同じ文の繰り返しで字数を埋めない。
+- 各 body_markdown には本文だけを書く。参考資料の名前と URL は、保存時にプログラムが各本文の末尾へ付ける。
 - category_guess は次のどれか1つ: food, beauty, health, kitchen, home, cleaning, appliance, electronics, office, baby, toy, pet, fashion, sports-outdoor, travel, event, energy, mobility, finance, housing, agriculture, material, service
 - 出力は JSON だけ。前後に説明文を付けない。
 
