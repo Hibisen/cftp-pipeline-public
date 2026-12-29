@@ -22,7 +22,7 @@ from pipeline_lib import (  # noqa: E402
     safe_failure_label,
     slugify,
 )
-from research_sources import pick_research_theme  # noqa: E402
+from research_sources import HOLD_PROP, pick_research_theme  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 MAX_SOURCE_CHARS = 24000
@@ -273,7 +273,9 @@ def save_notion(notion: NotionClient, title: str, draft: dict) -> None:
     notion.replace_body(page["id"], notion_paragraphs(draft))
 
 
-def mark_keyword_done(notion: NotionClient, page_id: str, prop: str = DONE_PROP) -> None:
+def mark_keyword_checkbox(
+    notion: NotionClient, page_id: str, prop: str, *, on: bool = True
+) -> None:
     # Property update is best-effort. Missing checkbox must not fail the draft save.
     from pipeline_lib import http_json
 
@@ -285,10 +287,14 @@ def mark_keyword_done(notion: NotionClient, page_id: str, prop: str = DONE_PROP)
                 "Authorization": f"Bearer {notion.token}",
                 "Notion-Version": "2022-06-28",
             },
-            payload={"properties": {prop: {"checkbox": True}}},
+            payload={"properties": {prop: {"checkbox": on}}},
         )
     except RuntimeError:
         print("keyword checkbox was not updated")
+
+
+def mark_keyword_done(notion: NotionClient, page_id: str, prop: str = DONE_PROP) -> None:
+    mark_keyword_checkbox(notion, page_id, prop, on=True)
 
 
 def mark_theme_done(notion: NotionClient, theme: dict) -> None:
@@ -297,6 +303,16 @@ def mark_theme_done(notion: NotionClient, theme: dict) -> None:
     for page_id in page_ids:
         if page_id:
             mark_keyword_done(notion, page_id, prop)
+
+
+def mark_theme_hold(notion: NotionClient, theme: dict) -> None:
+    hold_prop = theme.get("hold_prop")
+    if not hold_prop:
+        return
+    page_ids = theme.get("page_ids") or [theme.get("page_id", "")]
+    for page_id in page_ids:
+        if page_id:
+            mark_keyword_checkbox(notion, page_id, hold_prop, on=True)
 
 
 def main() -> int:
@@ -308,6 +324,7 @@ def main() -> int:
         theme = pick_research_theme(notion, store, research_db)
         if theme is not None:
             theme["done_prop"] = "下書き"
+            theme["hold_prop"] = HOLD_PROP
     else:
         theme = pick_theme(notion, store)
     if theme is None:
@@ -341,6 +358,7 @@ def main() -> int:
             },
         )
         print(f"write failed: {reason}")
+        mark_theme_hold(notion, theme)
         return 1
 
     if not draft.get("sources"):
@@ -363,6 +381,7 @@ def main() -> int:
     )
     if problems:
         print("draft saved with " + ", ".join(problems))
+        mark_theme_hold(notion, theme)
         return 1
 
     save_notion(notion, theme["title"], draft)
