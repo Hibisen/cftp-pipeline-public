@@ -16,7 +16,9 @@ from pipeline_lib import (  # noqa: E402
     checkbox_on,
     env,
     extract_json_object,
+    notion_jst_date_start,
     openrouter_chat,
+    page_number_value,
     page_title,
     require_env,
     safe_failure_label,
@@ -245,31 +247,96 @@ def notion_paragraphs(draft: dict) -> list[str]:
     return parts
 
 
+def next_management_number(
+    notion: NotionClient, database_id: str, serial_prop: str
+) -> int:
+    highest = 0
+    for page in notion.query_database(database_id):
+        value = page_number_value(page, serial_prop)
+        if value is not None and value > highest:
+            highest = value
+    return highest + 1
+
+
+def build_draft_page_properties(
+    notion: NotionClient,
+    database_id: str,
+    *,
+    page: dict | None,
+    category: str,
+    source_urls: str,
+    category_prop: str,
+    urls_prop: str,
+    updated_at_prop: str,
+    serial_prop: str,
+) -> dict:
+    properties: dict = {}
+    if category_prop and category:
+        properties[category_prop] = {
+            "rich_text": [{"type": "text", "text": {"content": category[:200]}}]
+        }
+    if urls_prop and source_urls:
+        properties[urls_prop] = {
+            "rich_text": [{"type": "text", "text": {"content": source_urls[:2000]}}]
+        }
+    if updated_at_prop:
+        properties[updated_at_prop] = {"date": {"start": notion_jst_date_start()}}
+    if serial_prop and page is None:
+        properties[serial_prop] = {
+            "number": next_management_number(notion, database_id, serial_prop)
+        }
+    elif serial_prop and page is not None:
+        if page_number_value(page, serial_prop) is None:
+            properties[serial_prop] = {
+                "number": next_management_number(notion, database_id, serial_prop)
+            }
+    return properties
+
+
 def save_notion(notion: NotionClient, title: str, draft: dict) -> None:
     from pipeline_lib import http_json
 
     database_id = require_env("NOTION_DRAFT_DB_ID")
     title_prop = env("NOTION_DRAFT_PROP_TITLE", "テーマ名")
     category_prop = env("NOTION_DRAFT_PROP_CATEGORY", "カテゴリ")
+    urls_prop = env("NOTION_DRAFT_PROP_URLS", "参照url")
+    updated_at_prop = env("NOTION_DRAFT_PROP_UPDATED_AT", "更新日時")
+    serial_prop = env("NOTION_DRAFT_PROP_SERIAL", "管理番号")
     category = draft_category(draft)
-    page = notion.find_page_by_title(database_id, title)
-    if page is None:
-        page = notion.create_page(database_id, title_prop, title)
-    http_json(
-        f"https://api.notion.com/v1/pages/{page['id']}",
-        method="PATCH",
-        headers={
-            "Authorization": f"Bearer {notion.token}",
-            "Notion-Version": "2022-06-28",
-        },
-        payload={
-            "properties": {
-                category_prop: {
-                    "rich_text": [{"type": "text", "text": {"content": category[:200]}}]
-                }
-            }
-        },
+    sources = draft.get("sources") or []
+    source_urls = ";".join(
+        str((item or {}).get("url") or "").strip()
+        for item in sources
+        if str((item or {}).get("url") or "").strip()
     )
+    existing = notion.find_page_by_theme_title(database_id, title_prop, title)
+    if existing is None:
+        page = notion.create_page(database_id, title_prop, title)
+        page_for_serial = None
+    else:
+        page = existing
+        page_for_serial = existing
+    properties = build_draft_page_properties(
+        notion,
+        database_id,
+        page=page_for_serial,
+        category=category,
+        source_urls=source_urls,
+        category_prop=category_prop,
+        urls_prop=urls_prop,
+        updated_at_prop=updated_at_prop,
+        serial_prop=serial_prop,
+    )
+    if properties:
+        http_json(
+            f"https://api.notion.com/v1/pages/{page['id']}",
+            method="PATCH",
+            headers={
+                "Authorization": f"Bearer {notion.token}",
+                "Notion-Version": "2022-06-28",
+            },
+            payload={"properties": properties},
+        )
     notion.replace_body(page["id"], notion_paragraphs(draft))
 
 

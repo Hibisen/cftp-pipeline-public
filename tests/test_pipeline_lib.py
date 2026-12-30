@@ -4,6 +4,7 @@ import sys
 import unittest
 import urllib.error
 import urllib.request
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
 
@@ -18,7 +19,9 @@ from pipeline_lib import (
     gitlab_api_base,
     gitlab_project_id,
     jaccard,
+    notion_jst_date_start,
     openrouter_chat,
+    page_number_value,
     request_with_retry,
     safe_failure_label,
     slugify,
@@ -157,6 +160,14 @@ class PipelineLibTest(unittest.TestCase):
             ) as resp:
                 self.assertEqual(resp.read(), b"ok")
         self.assertEqual(calls["count"], 3)
+
+    def test_notion_jst_date_start_uses_tokyo_offset(self):
+        dt = datetime(2026, 1, 2, 15, 4, 5, tzinfo=timezone.utc)
+        self.assertEqual(notion_jst_date_start(dt), "2026-01-03T00:04:05+09:00")
+
+    def test_page_number_value_reads_number_property(self):
+        page = {"properties": {"管理番号": {"type": "number", "number": 328}}}
+        self.assertEqual(page_number_value(page, "管理番号"), 328)
 
 
 if __name__ == "__main__":

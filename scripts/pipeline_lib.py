@@ -7,6 +7,8 @@ import json
 import os
 import re
 import time
+from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -357,6 +359,35 @@ class NotionClient:
                 return page
         return None
 
+    def find_page_by_theme_title(
+        self, database_id: str, title_prop: str, theme_title: str
+    ) -> dict[str, Any] | None:
+        needle = theme_title.strip()
+        if not needle:
+            return None
+        exact = self.find_page_by_title(database_id, needle)
+        if exact is not None:
+            return exact
+        data = http_json(
+            f"https://api.notion.com/v1/databases/{database_id}/query",
+            method="POST",
+            headers=self._headers(),
+            payload={
+                "page_size": 20,
+                "filter": {
+                    "property": title_prop,
+                    "title": {"contains": needle[:100]},
+                },
+            },
+        )
+        results = data.get("results") or []
+        if not results:
+            return None
+        for page in results:
+            if page_title(page) == needle:
+                return page
+        return results[0]
+
     def create_page(self, database_id: str, title_prop: str, title: str) -> dict[str, Any]:
         return http_json(
             "https://api.notion.com/v1/pages",
@@ -456,6 +487,22 @@ def page_title(page: dict[str, Any]) -> str:
 def checkbox_on(page: dict[str, Any], name: str) -> bool:
     prop = (page.get("properties") or {}).get(name) or {}
     return bool(prop.get("checkbox"))
+
+
+def notion_jst_date_start(when: datetime | None = None) -> str:
+    dt = when or datetime.now(timezone.utc)
+    jst = dt.astimezone(ZoneInfo("Asia/Tokyo"))
+    return jst.strftime("%Y-%m-%dT%H:%M:%S+09:00")
+
+
+def page_number_value(page: dict[str, Any], name: str) -> int | None:
+    prop = (page.get("properties") or {}).get(name) or {}
+    if prop.get("type") != "number":
+        return None
+    value = prop.get("number")
+    if value is None:
+        return None
+    return int(value)
 
 
 def chunk_text(text: str, size: int) -> list[str]:

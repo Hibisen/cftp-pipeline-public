@@ -9,8 +9,10 @@ from write_one import (
     article_chars,
     attach_source_lists,
     body_without_sources,
+    build_draft_page_properties,
     draft_category,
     normalize_category,
+    next_management_number,
     notion_paragraphs,
     validate_draft,
 )
@@ -80,6 +82,35 @@ class WriteOneTest(unittest.TestCase):
         for body in bodies:
             self.assertIn("参考資料", body)
             self.assertIn("https://example.com", body)
+
+    def test_next_management_number_uses_highest_plus_one(self):
+        class FakeNotion:
+            def query_database(self, _database_id):
+                return [
+                    {"properties": {"管理番号": {"type": "number", "number": 10}}},
+                    {"properties": {"管理番号": {"type": "number", "number": 327}}},
+                ]
+
+        self.assertEqual(next_management_number(FakeNotion(), "db", "管理番号"), 328)
+
+    def test_build_draft_properties_assigns_serial_for_new_page(self):
+        class FakeNotion:
+            def query_database(self, _database_id):
+                return []
+
+        props = build_draft_page_properties(
+            FakeNotion(),
+            "db",
+            page=None,
+            category="food",
+            source_urls="https://example.com",
+            category_prop="カテゴリ",
+            urls_prop="参照url",
+            updated_at_prop="更新日時",
+            serial_prop="管理番号",
+        )
+        self.assertEqual(props["管理番号"]["number"], 1)
+        self.assertTrue(props["更新日時"]["date"]["start"].endswith("+09:00"))
 
 
 if __name__ == "__main__":
