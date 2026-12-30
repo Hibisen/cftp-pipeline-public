@@ -216,7 +216,9 @@ def write_draft(user_prompt: str, sources: list[dict]) -> dict:
                 user_prompt
                 + "\n\n前回の出力は条件を満たしていません。"
                 + "、".join(counts)
-                + "。各 body_markdown を空白を除いて1000字以上にし、category_guess を指定の一覧から入れて、JSONだけを返してください。"
+                + "。各 body_markdown を空白を除いて1000字以上にし、category_guess を指定の一覧から入れてください。"
+                + " products_article は生活場面から始め、調査報告調にしないこと。"
+                + " JSONだけを返してください。"
             )
             print(f"draft incomplete, retry {attempt - 1}")
         raw = openrouter_chat(
